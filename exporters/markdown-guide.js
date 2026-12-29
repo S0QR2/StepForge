@@ -233,6 +233,7 @@ function renderMarkdownGuide(ast, outDir, template = {}, {
   brandHtml = true, // show the brand's logo and banner with <img> tags
   imageSize = null, // how to cap an image's width: 'imsize' (=WIDTHx: Azure DevOps, Wiki.js), 'html' (<img width>), or null
   mdx = false, // escape text that MDX (Docusaurus) would read as code
+  headingIds = false, // markdown-it-attrs heading IDs for Wiki.js 3
   headingLinks = false, // link steps by heading text ([[#2. Title|label]]), not <a id> anchors: Obsidian
 } = {}) {
   const tpl = { ...defaults, ...template };
@@ -303,9 +304,11 @@ function renderMarkdownGuide(ast, outDir, template = {}, {
       const chart = images.get(flowchartImageKey(step.stepId));
       if (chart) lines.push(imageLine(flowchartAlt(step, ast), chart, chart.width / 2), '', ...chartLinkLine(step.flowchartImage, ast));
     };
-    if (!headingLinks && (accentBar || withToc || linkTargets.has(step.stepId))) lines.push(`<a id="${anchorFor(step)}"></a>`, '');
+    const needsAnchor = !headingLinks && (accentBar || withToc || linkTargets.has(step.stepId));
+    if (needsAnchor && !headingIds) lines.push(`<a id="${anchorFor(step)}"></a>`, '');
     for (const tb of beforeTitle) emit(tb);
-    lines.push(`${heading} ${stepHeading(step, t)}`, '');
+    const id = needsAnchor && headingIds ? ` {#${anchorFor(step)}}` : '';
+    lines.push(`${heading} ${stepHeading(step, t)}${id}`, '');
     for (const tb of afterTitle) emit(tb);
     for (const tb of beforeDescription) emit(tb);
     if (step.descriptionMarkdown) lines.push(markdownSource(step.descriptionMarkdown), '');

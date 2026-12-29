@@ -1,6 +1,6 @@
 # Publish guides to Wiki.js
 
-> Works with **Wiki.js 2.x** sites; Wiki.js 3 isn't supported yet.
+> Direct publishing supports **Wiki.js 2.x**. File export also supports the **Wiki.js 3** development branch.
 
 StepForge can publish a guide as a Wiki.js page, with its screenshots uploaded
 to the wiki. Publishing the same guide again updates that page, so its address
@@ -8,6 +8,20 @@ never changes.
 
 If you'd rather upload by hand, **Export → Wiki.js** still makes a Markdown
 file and a folder of screenshots.
+
+## Export a Markdown file for Wiki.js 3
+
+Choose **Export → Wiki.js** and turn on **Use Wiki.js 3 Markdown**.
+StepForge adds IDs such as `{#step-2}` to linked headings. This keeps step
+links and the optional contents list working when the wiki disables raw HTML.
+
+Set **Wiki asset folder** to the folder where you will upload the images,
+such as `/guides/images`. Upload the exported screenshots there and paste
+the Markdown into the page editor. Leave **Add page metadata** off when
+pasting. The metadata is for file-based sync.
+
+This option targets the [Vega Markdown renderer](https://github.com/requarks/wiki/blob/vega/server/renderers/markdown.mjs).
+Wiki.js 3 is in development and its behavior may change.
 
 ## Connect your wiki
 
