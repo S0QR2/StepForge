@@ -312,8 +312,10 @@ Wiki.js publishing is **off until you connect a wiki** ([how it works](WIKIJS.md
 - When you publish, the guide's text and its screenshots (with private details
   blurred, see above) are sent to the page path you choose. Nothing is sent
   until you choose **Publish**. New pages are saved **not published** unless
-  you change that in the dialog or in **Settings → Accounts → Publishing → Wiki.js**, so
-  only people who can edit pages on the wiki can open them.
+  you change that in the dialog or in **Settings → Accounts → Publishing → Wiki.js**.
+  Check your wiki's draft permissions before sharing. On Wiki.js 3, images
+  are stored separately from pages. Older screenshots and uploads from an
+  interrupted publish can remain accessible even if a page is a draft.
 - To notice edits made on the wiki, StepForge saves each published page's
   address, how it was published (visibility, publishing period and tags) and
   the time Wiki.js last saved it on this computer. When you

@@ -23,7 +23,8 @@ function wikiJsLocaleValid(locale) {
 }
 
 /** What “Published” or “Not published” means for who can open the page. */
-function wikiJsVisibilityNote(published) {
+function wikiJsVisibilityNote(published, version) {
+  if (version === 3) return t('Wiki.js 3 is experimental. Check who can access drafts and screenshots on your wiki.');
   return published ? t('Anyone who can read the wiki can open the page.')
     : t('Only people who can edit pages on the wiki can open the page until it’s published from StepForge or on the wiki.');
 }
@@ -91,7 +92,7 @@ function makeWikiJsSettings(api) {
     el('div.cloud-hero-icon', { 'aria-hidden': 'true' }, el('img', { src: WIKIJS_ICON, alt: '' })),
     el('div.cloud-hero-text', {},
       el('strong', {}, t('Publish guides as Wiki.js pages')),
-      el('p.muted', {}, t('For Wiki.js 2 sites. StepForge creates or updates one page per guide, with its screenshots in the wiki’s assets.')),
+      el('p.muted', {}, t('For Wiki.js 2 and 3 sites. StepForge creates or updates one page per guide, with its screenshots in the wiki’s assets.')),
       el('label.cloud-field', {}, el('span', {}, t('Site address')), address),
       el('div.row', {}, next),
       method));
@@ -204,7 +205,7 @@ function makeWikiJsSettings(api) {
   const defaultLocale = el('input.wikijs-locale', { type: 'text', spellcheck: false, maxLength: 5, 'aria-label': t('Language for new pages') });
   const showPrefs = () => {
     publishDefault.value = prefs.published ? 'published' : 'unpublished';
-    publishNote.textContent = wikiJsVisibilityNote(prefs.published);
+    publishNote.textContent = wikiJsVisibilityNote(prefs.published, current?.version);
     defaultTags.value = prefs.tags.join(', ');
     defaultLocale.value = prefs.locale;
   };
@@ -254,7 +255,8 @@ function makeWikiJsSettings(api) {
     const how = current.method === 'apikey' ? t('signed in with an API key')
       : current.twoStep ? t('signed in with {method} and two-step verification', { method: current.strategy || t('a password') })
         : t('signed in with {method}', { method: current.strategy || t('a password') });
-    siteLine.textContent = `${current.host} · Wiki.js · ${how}`;
+    siteLine.textContent = `${current.host} · ${current.version === 3 ? 'Wiki.js 3' : 'Wiki.js'} · ${how}`;
+    publishNote.textContent = wikiJsVisibilityNote(prefs.published, current.version);
     again.classList.toggle('hidden', !current.needsCode);
   }
 
@@ -412,7 +414,7 @@ async function showPublishToWikiJsDialog({ api, guideId, guideTitle, onOpenAccou
     const tagsNote = el('p.muted.wikijs-note', {}, t('Separate tags with commas. They’re added to the page’s tags.'));
     const isPublished = () => visibility.value === 'published';
     const refreshVisibility = () => {
-      visibilityNote.textContent = wikiJsVisibilityNote(isPublished());
+      visibilityNote.textContent = wikiJsVisibilityNote(isPublished(), status.version);
       schedule.classList.toggle('hidden', !isPublished());
     };
     visibility.addEventListener('change', refreshVisibility);
@@ -425,8 +427,9 @@ async function showPublishToWikiJsDialog({ api, guideId, guideTitle, onOpenAccou
     const canPublish = () => ready && !checking && !publishing && Boolean(pathInput.value.trim()) && Boolean(titleInput.value.trim());
     const refresh = () => {
       publishBtn.disabled = !canPublish();
-      addressNote.textContent = pathInput.value.trim()
-        ? t('The page will be at {address}, with its screenshots in the asset folder of the same name.', { address: wikiJsAddress(status.host, localeInput.value, pathInput.value) }) : '';
+      const address = wikiJsAddress(status.host, localeInput.value, pathInput.value);
+      addressNote.textContent = !pathInput.value.trim() ? '' : status.version === 3 ? address
+        : t('The page will be at {address}, with its screenshots in the asset folder of the same name.', { address });
     };
     for (const input of [pathInput, titleInput, localeInput]) input.addEventListener('input', refresh);
 
@@ -505,6 +508,10 @@ async function showPublishToWikiJsDialog({ api, guideId, guideTitle, onOpenAccou
     };
     const publish = async (replace = false) => {
       if (!canPublish() && !replace) return;
+      if (status.version === 3 && isPublished() && Boolean(startInput.value) !== Boolean(endInput.value)) {
+        showError(t('Wiki.js 3 requires both dates for scheduled publishing.'));
+        return;
+      }
       publishing = true;
       quality.replaceChildren(); // too late to fix before this publish
       error.classList.add('hidden');
@@ -548,7 +555,7 @@ async function showPublishToWikiJsDialog({ api, guideId, guideTitle, onOpenAccou
           el('p.gh-published-title', {}, el('span.gh-published-icon', { 'aria-hidden': 'true' }, '✓'),
             el('strong', {}, draft ? t('Saved “{title}” on Wiki.js, not published.', { title: result.title })
               : result.updated ? t('Updated “{title}” on Wiki.js.', { title: result.title }) : t('Published “{title}” to Wiki.js.', { title: result.title }))),
-          ...(draft ? [el('p.muted', {}, wikiJsVisibilityNote(false))] : []),
+          ...(draft ? [el('p.muted', {}, wikiJsVisibilityNote(false, status.version))] : []),
           el('code.settings-path.gh-url', { title: result.url }, result.url),
           el('div.row', {}, copy, el('button', { type: 'button', onClick: () => wikiJsOpen(api, result.url) }, t('Open in browser'))));
         cancelBtn.textContent = t('Done');

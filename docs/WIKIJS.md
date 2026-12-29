@@ -1,6 +1,7 @@
 # Publish guides to Wiki.js
 
-> Direct publishing supports **Wiki.js 2.x**. File export also supports the **Wiki.js 3** development branch.
+> Direct publishing supports **Wiki.js 2.x** and has experimental support for
+> the [Wiki.js 3 Vega API](https://github.com/requarks/wiki/tree/05fe49577224753bb25750de564ddf4c4d802dcf/server/graph).
 
 StepForge can publish a guide as a Wiki.js page, with its screenshots uploaded
 to the wiki. Publishing the same guide again updates that page, so its address
@@ -8,6 +9,29 @@ never changes.
 
 If you'd rather upload by hand, **Export → Wiki.js** still makes a Markdown
 file and a folder of screenshots.
+
+## Publish directly to Wiki.js 3
+
+[Connect your wiki](#connect-your-wiki), then choose **Share → Publish to Wiki.js**.
+StepForge detects the version automatically and uses Wiki.js 3 Markdown
+for direct publishing. You don't need to export a file or enter a site ID.
+If you upgraded a connected Wiki.js 2 site, sign out and reconnect first.
+
+- Use a test wiki and a non-sensitive guide first. Vega is in development.
+  Check access to drafts and uploaded images separately, including as a
+  signed-out visitor. A draft can have publicly accessible screenshots.
+- Use the site address, such as `https://wiki.example.com`. The proxy must
+  allow POST requests to `/_graphql`, including multipart uploads. StepForge
+  resolves the site by hostname, as the Wiki.js editor does.
+- Prefer username and password. StepForge also accepts API keys on builds
+  that support them. Some Vega builds can reject keys during authentication.
+- Use an ASCII page path and choose a new page or an existing Markdown page.
+  StepForge won't convert a page from another editor. To schedule a page,
+  enter **both** dates. Leave both blank to publish immediately.
+- StepForge uses a separate asset folder starting with `sf` for each page
+  and language. Identical images in that folder are reused. Changed images
+  get new names, so older revisions retain their screenshots. If publishing
+  stops after an upload, those files can remain on the wiki.
 
 ## Export a Markdown file for Wiki.js 3
 
@@ -59,10 +83,11 @@ and then the 6-digit code from your authenticator app:
    shows now and choose **Verify**.
 
 You don't need a code each time you publish. StepForge keeps your Wiki.js
-session, encrypted like your password, and Wiki.js renews it while you use it.
+session encrypted like your password. Wiki.js 2 renews it while you use it.
+Wiki.js 3 may ask for a new code when its token expires.
 
 StepForge asks for a code again when Wiki.js has ended your session, for
-example after about two weeks without publishing, or if an administrator
+example on Wiki.js 2 after about two weeks without publishing, or if an administrator
 signed you out. **Publish to Wiki.js** then asks for the code and carries on,
 and **Settings → Accounts → Publishing → Wiki.js** shows a code field.
 
@@ -71,7 +96,7 @@ it up on the wiki in your browser first, then sign in here.
 
 ## API keys
 
-API keys are made by a Wiki.js administrator, and act for a group of users
+On Wiki.js 2, API keys are made by a Wiki.js administrator, and act for a group of users
 rather than a person.
 
 1. Sign in to the wiki as an administrator and open **Administration → API
@@ -100,13 +125,14 @@ Wiki.js** from a guide's menu in the library. Then check:
   [placeholders](GETTING_STARTED.md) filled in.
 - **Language**: the page's language code. It starts as the one in
   [Settings](#publishing-settings), `en` unless you changed it.
-- **Visibility**: **Published** or **Not published**. A page that isn't
+- **Visibility**: **Published** or **Not published**. On Wiki.js 2, a page that isn't
   published is saved on the wiki, but only people who can edit pages there can
   open it. Readers see Wiki.js's "unauthorized" page until it's published,
   from StepForge or with the **Published** switch in the page's properties on
   the wiki.
 - **Publishing period** (optional, for a published page): **Visible from** and
-  **Visible until** dates. Outside them the page behaves as if it isn't
+  **Visible until** dates. Wiki.js 3 requires both dates for a schedule.
+  On Wiki.js 2, outside them the page behaves as if it isn't
   published; Wiki.js hides it from the start of the **Visible until** day, and
   checks the dates each time someone opens the page.
 - **Tags**: separated by commas, such as `how-to, vpn`. They're added to the
@@ -119,7 +145,7 @@ Before anything is sent, StepForge checks the guide's screenshots for private
 details and blurs what it finds ([how](GETTING_STARTED.md#find-private-details)).
 Choose **Review** to check the blurs.
 
-The page is written in Markdown. Its screenshots go in the wiki's assets, in a
+The page is written in Markdown. On Wiki.js 2, its screenshots go in a
 folder with the same path as the page (for example
 `guides/reset-a-password/step-001.png`), so step titles never end up in file
 names.
@@ -127,11 +153,11 @@ names.
 ### Publishing again
 
 StepForge remembers each guide's page, so publishing again updates the same
-page and replaces its screenshots. Wiki.js keeps the old version in the page's
+page and links to the latest screenshots. Wiki.js keeps the old version in the page's
 history.
 
 If someone edited the page on the wiki since you last published it, StepForge
-asks first, and says who edited it and when: "This page was edited on the
+asks first and shows the edit time and author when available: "This page was edited on the
 wiki by Jane Doe on Oct 20 since you last published. Publishing will replace
 those edits."
 
@@ -155,8 +181,8 @@ existed start as **Published**.
 Wiki.js** starts with for a guide that hasn't been published yet:
 
 - **New pages**: **Not published** (the default) or **Published**. With
-  **Not published**, nothing you publish is readable on the wiki until you
-  decide it is.
+  **Not published**, StepForge saves a draft. Check your wiki's access rules
+  before uploading sensitive content.
 - **Tags for new pages**: tags to add to every new page, separated by commas.
 - **Language for new pages**: the language code new pages start with, such as
   `en` or `pt-br`.
@@ -167,7 +193,8 @@ You can still change all of these in the dialog each time you publish.
 
 To publish, your account (or the API key's group) needs to be allowed to write
 pages and upload files (`write:pages` and `write:assets`) at the page's path.
-If publishing says you don't have permission, ask your wiki administrator to
+For Wiki.js 3, allow page reads, folder creation and asset access in the
+separate screenshot folder as well. If publishing says you don't have permission, ask your wiki administrator to
 check your group's permissions and page rules in **Administration → Groups**.
 
 Wiki.js limits the size of uploaded files (5 MB by default). If a screenshot is

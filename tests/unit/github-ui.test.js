@@ -1036,6 +1036,21 @@ test('Accounts shows who is signed in to Wiki.js', async () => {
   keyed.dispose();
 });
 
+test('Wiki.js 3 shows the destination, warns about draft access and requires both scheduling dates', async () => {
+  const u = ui();
+  const api = wikiApi({ status: async () => ({ connected: true, host: 'wiki.example.com', version: 3, method: 'password' }) });
+  u.context.showPublishToWikiJsDialog({ api, guideId: 'guide-1', guideTitle: 'Demo' });
+  await settle(); await settle();
+  const modal = u.root.children.at(-1);
+  assert.match(modal.textContent, /Wiki\.js 3 is experimental/);
+  assert.match(modal.textContent, /wiki\.example\.com\/en\/guides\/reset-a-password/);
+  assert.doesNotMatch(modal.textContent, /asset folder of the same name/);
+  u.all(modal).find(n => n['aria-label'] === 'Visible from').value = '2027-01-01';
+  await u.find(modal, 'Publish').listeners.click();
+  assert.match(modal.textContent, /requires both dates/);
+  assert.equal(api.calls.some(([name]) => name === 'publish'), false);
+});
+
 test('Publish to Wiki.js prefills the path, warns before replacing a page edited on the wiki, and links to the page', async () => {
   const u = ui();
   let answers = [{ edited: { path: 'guides/reset-a-password', title: 'Reset a password', url: 'https://wiki.example.com/en/guides/it/reset',

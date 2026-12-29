@@ -479,7 +479,7 @@ test('requests stay on the site, never follow redirects, and network problems ar
     fetchImpl: async (url, init) => { assert.equal(init.redirect, 'manual'); return new Response(null, { status: 302, headers: { Location: 'https://sso.example.net/' } }); } });
   await assert.rejects(redirecting.probe('wiki.example.com'), /sent StepForge to another address.*doesn’t follow redirects/);
   const notWiki = new WikiJs({ directory: path.dirname(wikijs.file), safeStorage: safeStorage(), fetchImpl: async () => new Response('<html>Hello</html>', { status: 200 }) });
-  await assert.rejects(notWiki.probe('example.com'), /doesn’t look like a Wiki\.js 2 site/);
+  await assert.rejects(notWiki.probe('example.com'), /doesn’t look like a Wiki\.js site/);
   const proxyDown = new WikiJs({ directory: path.dirname(wikijs.file), safeStorage: safeStorage(), fetchImpl: async () => new Response('<html>Bad gateway</html>', { status: 502 }) });
   await assert.rejects(proxyDown.probe('wiki.example.com'), /Wiki\.js request failed \(502\)/);
 
@@ -756,4 +756,187 @@ test('IPC arguments are checked before anything runs', () => {
   assert.match(main, /h\('wikijs:publish'[\s\S]*?redactor\.checkGuide[\s\S]*?runExportInWorker\([\s\S]*?format: 'wikijs'[\s\S]*?wikijs\.publish\(/, 'the privacy check runs before the export and publish');
   // Placeholders are filled in the page's title and description, as in its content (#176).
   assert.match(main, /h\('wikijs:publish'[\s\S]*?wikijs\.publish\(\{[^}]*description: result\.description/);
+});
+
+// Vega has a separate endpoint, UUIDs, GraphQL multipart uploads and
+// operation errors that can arrive with HTTP 200.
+function vega() {
+  const siteId = crypto.randomUUID();
+  const strategyId = crypto.randomUUID();
+  const token = jwt({ email: 'writer@example.com', exp: Math.floor(Date.now() / 1000) + 3600 });
+  const apiKey = jwt({ api: crypto.randomUUID() });
+  const operation = { succeeded: true };
+  const server = { apiKey, strategyId, siteId, files: new Map(), writes: [], folderId: null, page: null };
+  server.fetch = async (url, init) => {
+    assert.equal(init.redirect, 'manual');
+    assert.equal(init.credentials, 'omit');
+    const auth = init.headers.Authorization;
+    if (url === 'https://wiki.example.com/graphql') {
+      assert.equal(auth, undefined);
+      assert.doesNotMatch(init.body, /password|secret/);
+      return new Response('Not Found', { status: 404 });
+    }
+    assert.equal(url, 'https://wiki.example.com/_graphql');
+    const reply = data => json({ data });
+    let request;
+    let file;
+    if (Buffer.isBuffer(init.body)) {
+      assert.equal(init.headers['Apollo-Require-Preflight'], 'true');
+      const form = await new Response(init.body, { headers: init.headers }).formData();
+      request = JSON.parse(form.get('operations'));
+      assert.deepEqual(JSON.parse(form.get('map')), { 0: ['variables.files.0'] });
+      file = form.get('0');
+    } else request = JSON.parse(init.body);
+    const { query, variables: v } = request;
+    if (v.siteId) assert.equal(v.siteId, siteId);
+    if (query.includes('siteByHostname')) {
+      assert.equal(v.hostname, 'wiki.example.com');
+      return reply({ siteByHostname: { id: siteId, isEnabled: true } });
+    }
+    if (query.includes('authSiteStrategies')) return reply({ authSiteStrategies: [
+      { id: strategyId, activeStrategy: { displayName: 'Local', isEnabled: true, strategy: { useForm: true, usernameType: 'email' } } },
+    ] });
+    if (query.includes('login(')) {
+      assert.equal(v.strategyId, strategyId);
+      assert.equal(v.password, 'secret');
+      return reply({ login: { operation, nextAction: 'provideTfa', continuationToken: 'challenge' } });
+    }
+    if (query.includes('loginTFA')) {
+      assert.equal(v.strategyId, strategyId);
+      assert.equal(v.continuationToken, 'challenge');
+      assert.equal(v.securityCode, '123456');
+      server.expired = false;
+      return reply({ loginTFA: { operation, jwt: token, nextAction: 'redirect' } });
+    }
+    if (server.expired || ![token, apiKey].includes(auth?.slice(7))) return gqlError('You must be authenticated to access this resource.');
+    if (query.includes('userPermissions')) return reply({ userPermissions: ['write:pages', 'write:assets'] });
+    if (query.includes('pageByPath')) {
+      assert.equal(v.path, 'fr/guides/demo');
+      if (server.denied) return gqlError('ERR_FORBIDDEN');
+      return server.page ? reply({ pageByPath: server.page }) : gqlError('ERR_PAGE_NOT_FOUND');
+    }
+    if (query.includes('folderByPath')) {
+      return server.folderId ? reply({ folderByPath: { id: server.folderId } }) : gqlError('ERR_INVALID_FOLDER');
+    }
+    if (query.includes('tree(')) {
+      assert.equal(v.id, server.folderId);
+      return reply({ tree: [...server.files.keys()].map(fileName => ({ fileName })) });
+    }
+    if (query.includes('createFolder')) {
+      server.writes.push('folder');
+      server.folder = v.path;
+      server.folderId = crypto.randomUUID();
+      return reply({ createFolder: { operation } });
+    }
+    if (query.includes('uploadAssets')) {
+      assert.equal(v.folderId, server.folderId);
+      assert.deepEqual(v.files, [null]);
+      assert.equal(file.type, 'image/png');
+      server.writes.push('upload');
+      if (server.uploadError) return reply({ uploadAssets: { operation: { succeeded: false, message: 'ERR_UPLOAD_FAILED' } } });
+      server.files.set(file.name, Buffer.from(await file.arrayBuffer()));
+      if (server.onUpload) server.onUpload();
+      return reply({ uploadAssets: { operation } });
+    }
+    if (query.includes('createPage')) {
+      if (server.race) return reply({ createPage: { operation: { succeeded: false, message: 'ERR_PAGE_DUPLICATE_PATH' } } });
+      server.writes.push('create');
+      server.page = { ...v, id: crypto.randomUUID(), editor: 'markdown', updatedAt: '2026-01-01T00:00:00Z' };
+      return reply({ createPage: { operation, page: server.page } });
+    }
+    if (query.includes('updatePage')) {
+      assert.equal(v.id, server.page.id);
+      server.writes.push('update');
+      Object.assign(server.page, v.patch, { updatedAt: '2026-01-03T00:00:00Z' });
+      return reply({ updatePage: { operation, page: server.page } });
+    }
+    throw new Error(query);
+  };
+  return server;
+}
+
+const vegaPage = { guideId: 'demo', path: 'guides/demo', title: 'Demo', locale: 'fr', page: page('/guides/demo') };
+
+test('Wiki.js 3 discovers the site, authenticates with two steps and renews an expired session', async t => {
+  const server = vega();
+  const { wikijs, directory } = setup(t, server);
+  const address = 'wiki.example.com/fr/home';
+  const site = await wikijs.probe(address);
+  assert.equal(site.apiKeyUrl, 'https://wiki.example.com/_admin/api');
+  assert.equal(site.strategies[0].key, server.strategyId);
+  const args = { address, method: 'password', username: 'writer@example.com', password: 'secret' };
+  assert.deepEqual(await wikijs.connect(args), { needsCode: true });
+  const status = await wikijs.connect({ ...args, code: '123456' });
+  assert.equal(status.version, 3);
+  assert.equal(status.user, args.username);
+  const reopened = new WikiJs({ directory, safeStorage: wikijs.safeStorage, fetchImpl: server.fetch });
+  server.expired = true;
+  assert.deepEqual(await reopened.publish(vegaPage), { needsCode: true });
+  assert.deepEqual(server.writes, []);
+  await reopened.signInAgain({ code: '123456' });
+  assert.equal((await reopened.publish(vegaPage)).url, 'https://wiki.example.com/fr/guides/demo');
+});
+
+test('Wiki.js 3 publishes exported screenshots, protects edits and updates a draft with a schedule', async t => {
+  const server = vega();
+  const { wikijs, directory } = setup(t, server);
+  await wikijs.connect({ address: 'wiki.example.com', method: 'apikey', apiKey: server.apiKey });
+  const { store, guide } = require('./fixture-guide').buildFixtureGuide(path.join(directory, 'library'));
+  const ast = require('../../core/renderast').buildRenderAst(store, guide.guideId);
+  const { file } = require('../../exporters/wikijs').exportWikiJs(ast, path.join(directory, 'export'),
+    { assetFolder: '/guides/demo', wikiJs3: true, toc: true, imageMaxWidth: 120 });
+  const exported = pageFromExport(file, '/guides/demo');
+  const args = { ...vegaPage, page: exported, published: false, tags: ['demo'] };
+  const created = await wikijs.publish(args);
+  assert.equal(created.id, server.page.id);
+  assert.equal(server.page.publishState, 'draft');
+  assert.equal(server.page.siteId, server.siteId);
+  assert.match(server.page.content, /\{#step-1\}/);
+  const images = [...server.page.content.matchAll(/!\[.*?\]\(\/fr\/([^/]+)\/([a-f0-9]+\.png) =120x\)/g)];
+  assert.equal(images.length, 2);
+  images.forEach(([, folder, name], i) => {
+    assert.equal(folder, server.folder);
+    assert.deepEqual(server.files.get(name), exported.assets[i].data);
+  });
+  assert.equal(wikijs.defaultsFor(args.guideId, 'Demo').options.published, false);
+  server.page.updatedAt = '2026-01-02T00:00:00Z';
+  server.page.tags.push('remote');
+  server.page.author = { name: 'Casey' };
+  assert.ok((await wikijs.publish({ ...args, guideId: 'other' })).conflict);
+  assert.equal((await wikijs.publish(args)).edited.by, 'Casey');
+  assert.deepEqual(server.writes, ['folder', 'upload', 'upload', 'create']);
+  const saved = await wikijs.publish({ ...args, replace: true, published: true, tags: ['new'],
+    startDate: '2027-01-01', endDate: '2027-01-31' });
+  assert.equal(saved.id, created.id);
+  assert.deepEqual(server.writes.slice(4), ['update']);
+  assert.deepEqual(server.page.tags, ['demo', 'remote', 'new']);
+  assert.equal(server.page.publishState, 'scheduled');
+  assert.equal(server.page.publishEndDate, '2027-01-31');
+  assert.equal((await wikijs.publish({ ...args, published: true })).updated, true);
+  assert.equal(server.page.publishState, 'published');
+  server.onUpload = () => { server.page.updatedAt = '2026-01-04T00:00:00Z'; };
+  const last = server.page.content;
+  exported.assets[0].data = TINY_PNG;
+  assert.ok((await wikijs.publish(args)).edited);
+  assert.equal(server.page.content, last);
+  assert.equal(server.files.size, 3);
+  assert.equal(server.writes.at(-1), 'upload');
+});
+
+test('Wiki.js 3 fails closed on permission, schedule and upload errors and handles concurrent creates', async t => {
+  const server = vega();
+  const { wikijs } = setup(t, server);
+  await wikijs.connect({ address: 'wiki.example.com', method: 'apikey', apiKey: server.apiKey });
+  server.denied = true;
+  await assert.rejects(wikijs.publish(vegaPage), /ERR_FORBIDDEN/);
+  server.denied = false;
+  await assert.rejects(wikijs.publish({ ...vegaPage, endDate: '2027-01-01' }), /both dates/);
+  assert.deepEqual(server.writes, []);
+  server.uploadError = true;
+  await assert.rejects(wikijs.publish(vegaPage), /ERR_UPLOAD_FAILED/);
+  assert.equal(server.page, null);
+  server.uploadError = false;
+  server.race = true;
+  assert.ok((await wikijs.publish(vegaPage)).conflict);
+  assert.equal(server.page, null);
 });

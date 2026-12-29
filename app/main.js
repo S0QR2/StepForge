@@ -150,7 +150,7 @@ let githubPages;
 let confluence;
 let confluenceSession;
 let confluenceCertificates;
-// Publishing to Wiki.js 2 (GraphQL), with no cookies kept.
+// Publishing to Wiki.js 2 and 3 (GraphQL), with no cookies kept.
 let wikijs;
 // Settings → Accounts → Publishing: Notion, SharePoint, BookStack, GitLab Pages, Zendesk.
 let publishers = {};
@@ -1621,7 +1621,7 @@ function setupIpc() {
     const target = normalizePagePath(pagePath);
     const language = normalizeLocale(locale);
     const options = normalizeWikiPublishOptions({ published, startDate, endDate, tags });
-    wikijs.requireSite();
+    const account = wikijs.requireSite();
     // Signed out on the wiki: ask for the code before checking and exporting.
     if (await wikijs.needsCodeNow()) return { needsCode: true };
     const progress = (update) => sendToRenderer('wikijs:progress', { guideId, ...update });
@@ -1634,8 +1634,9 @@ function setupIpc() {
       progress({ stage: 'export' });
       const assetFolder = `/${target}`;
       const result = await runExportInWorker({ language: uiLanguage(), dataDir: store.root, guideId, format: 'wikijs',
-        options: { includeImages: true, toc: false, frontMatter: false, assetFolder }, outDir, globals: settings.getGlobalPlaceholders(), reviewDays: exportReviewDays(),
+        options: { includeImages: true, toc: false, frontMatter: false, assetFolder, wikiJs3: Boolean(account.siteId) }, outDir, globals: settings.getGlobalPlaceholders(), reviewDays: exportReviewDays(),
         branding: exportBranding() });
+      wikijs.requireSite(account);
       return await wikijs.publish({ guideId, path: target, title, locale: language, description: result.description, replace, onProgress: progress,
         ...options, page: wikiPageFromExport(result.file, assetFolder) });
     } finally {

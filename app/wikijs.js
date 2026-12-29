@@ -8,11 +8,12 @@ const { normalizeServer } = require('./webdav');
 const { check: c, isPlainArgs } = require('./security');
 const { publishedImageName } = require('../exporters/common');
 const { t } = require('../core/ui-text');
+const v3 = require('./wikijs-v3');
 const { weeklyCheck } = require('./credential-vault');
 const { normalizeWikiJsDefaults, normalizeWikiJsTags } = require('../core/settings');
 
 /*
- * Publishing guides as Wiki.js 2 pages, through the wiki's GraphQL API.
+ * Publishing guides as Wiki.js 2 and 3 pages, through the wiki's GraphQL API.
  *
  * Sign-in, either:
  *   API key            made under Administration → API Access, sent as a
@@ -36,8 +37,8 @@ const { normalizeWikiJsDefaults, normalizeWikiJsTags } = require('../core/settin
  * (Electron safeStorage), with a copy in the OS user's keyring (app/
  * credential-vault.js) so an update or reinstall doesn't lose them.
  *
- * Screenshots go to an asset folder matching the page path, uploaded through
- * the wiki's /u endpoint, so their addresses sit beside the page's.
+ * Wiki.js 2 takes uploads at /u. Wiki.js 3 uses /_graphql for everything,
+ * including multipart uploads. Only v3 accounts have a siteId.
  *
  * All requests go to the site's own address and never follow redirects, so
  * a key or password can't be sent anywhere else.
@@ -281,6 +282,7 @@ class WikiJs {
     const c = this.credentials;
     return {
       connected: Boolean(c),
+      ...(c?.siteId && { version: 3 }),
       error: this.loadError,
       site: c?.baseUrl || '',
       host: c ? this.host : '',
@@ -310,7 +312,8 @@ class WikiJs {
     return this.status();
   }
 
-  requireSite() {
+  requireSite(expected) {
+    if (expected && expected !== this.credentials) throw new Error(t('The Wiki.js request was cancelled or took too long.'));
     if (!this.credentials) throw new Error(this.loadError || t('Connect Wiki.js in Settings → Accounts → Wiki.js first.'));
     return this.credentials;
   }
@@ -329,6 +332,7 @@ class WikiJs {
     this.controllers.add(controller);
     const timer = setTimeout(() => controller.abort(), timeout);
     const headers = { Accept: 'application/json' };
+    if (target === '/_graphql' && contentType) headers['Apollo-Require-Preflight'] = 'true';
     if (token) headers.Authorization = `Bearer ${token}`;
     let payload = body;
     if (json !== undefined) { payload = JSON.stringify(json); headers['Content-Type'] = 'application/json'; }
@@ -354,13 +358,14 @@ class WikiJs {
   }
 
   /** A GraphQL request. Throws on errors, with Wiki.js's error code as `code`. */
-  async graphql(baseUrl, query, variables = {}, { token = '', timeout } = {}) {
-    const response = await this.request(baseUrl, '/graphql', { method: 'POST', json: { query, variables }, token, timeout });
+  async graphql(baseUrl, query, variables = {}, { token = '', timeout, v3: useV3 = false, file } = {}) {
+    const payload = file ? v3.multipart(query, variables, file) : { json: { query, variables } };
+    const response = await this.request(baseUrl, useV3 ? '/_graphql' : '/graphql', { method: 'POST', ...payload, token, timeout });
     const errors = response.data?.errors;
     if (!response.data || (!response.ok && !errors?.length)) {
       // A page that isn't JSON: another kind of site, or a proxy in front of the wiki having trouble.
       throw Object.assign(new Error(response.ok || response.status === 404
-        ? t('{host} doesn’t look like a Wiki.js 2 site. Check the address.', { host: new URL(baseUrl).host })
+        ? t('{host} doesn’t look like a Wiki.js site. Check the address.', { host: new URL(baseUrl).host })
         : t('Wiki.js request failed ({status}).', { status: response.status })), { status: response.status });
     }
     if (errors?.length) {
@@ -371,7 +376,8 @@ class WikiJs {
       if (/API is disabled/i.test(message)) throw Object.assign(new Error(t('API access is turned off on this wiki. An administrator can turn it on under Administration → API Access.')), { auth: true });
       if (/API Key is invalid|revoked/i.test(message)) throw Object.assign(new Error(t('Wiki.js didn’t accept the API key. It may have expired or been revoked; create a new one under Administration → API Access.')), { auth: true });
       if (/Too many requests/i.test(message)) throw new Error(t('Wiki.js has had too many sign-in attempts from this computer. Wait a minute and try again.'));
-      const auth = code === CODES.authRequired || message === 'Forbidden';
+      const auth = code === CODES.authRequired || message === 'Forbidden'
+        || (useV3 && (first.extensions?.code === 'UNAUTHENTICATED' || /must be authenticated/i.test(message)));
       throw Object.assign(new Error(message === 'Forbidden' ? t('You don’t have permission to do that on this wiki.')
         : code === CODES.authRequired ? t('Wiki.js didn’t accept the sign-in. Sign in again.')
           : `Wiki.js: ${message.slice(0, 300)}`), { code, auth, detail: message });
@@ -394,17 +400,42 @@ class WikiJs {
     const { data } = await this.graphql(baseUrl, `{ authentication { activeStrategies(enabledOnly: true) {
       key displayName order isEnabled strategy { key useForm usernameType } } } }`);
     const list = data?.authentication?.activeStrategies;
-    if (!Array.isArray(list)) throw new Error(t('{host} doesn’t look like a Wiki.js 2 site. Check the address.', { host: new URL(baseUrl).host }));
+    if (!Array.isArray(list)) return null;
     return list.filter((s) => s.isEnabled !== false && s.strategy?.useForm)
       .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
       .map((s) => ({ key: String(s.key), name: String(s.displayName || s.strategy.key), usernameType: s.strategy.usernameType === 'email' ? 'email' : 'username' }));
   }
 
-  /** Check an address is a Wiki.js 2 site, and how one signs in to it. */
+  /** Detect the endpoint without sending credentials. Never retry a sign-in on a different endpoint. */
   async probe(address) {
     const baseUrl = normalizeSite(address);
-    const strategies = await this.strategies(baseUrl);
-    return { baseUrl, host: new URL(baseUrl).host, strategies, apiKeyUrl: `${baseUrl}/a/api` };
+    try {
+      const strategies = await this.strategies(baseUrl);
+      if (strategies) return { baseUrl, host: new URL(baseUrl).host, strategies, apiKeyUrl: `${baseUrl}/a/api` };
+    } catch (err) {
+      // Vega can return its HTML app or a missing route for POST /graphql.
+      if (![200, 404, 405, 500].includes(err.status) && !/Cannot query field "authentication"/.test(err.detail)) throw err;
+    }
+    return v3.probe(this, baseUrl);
+  }
+
+  async loginV2({ baseUrl, username, password, strategy }, challenge) {
+    if (challenge) {
+      const answer = await this.graphql(baseUrl, `mutation ($continuationToken: String!, $securityCode: String!) {
+        authentication { loginTFA(continuationToken: $continuationToken, securityCode: $securityCode) {
+          responseResult { succeeded errorCode slug message } jwt mustChangePwd } } }`, challenge);
+      return WikiJs.check(answer.data?.authentication?.loginTFA, (r) => (/TFAFailed/i.test(r.slug)
+        ? t('Wiki.js didn’t accept that code. Codes change every 30 seconds; enter the one your app shows now.')
+        : /TFAInvalid/i.test(r.slug) ? t('The sign-in took too long. Enter a new code.')
+          : t('Wiki.js couldn’t sign you in ({message}).', { message: r.message })));
+    }
+    const { data } = await this.graphql(baseUrl, `mutation ($username: String!, $password: String!, $strategy: String!) {
+      authentication { login(username: $username, password: $password, strategy: $strategy) {
+        responseResult { succeeded errorCode slug message } jwt mustChangePwd mustProvideTFA mustSetupTFA continuationToken } } }`,
+    { username, password, strategy });
+    return WikiJs.check(data?.authentication?.login, (r) => (r.errorCode === CODES.authFailed
+      ? t('Wiki.js didn’t accept that username and password.')
+      : t('Wiki.js couldn’t sign you in ({message}).', { message: r.message })));
   }
 
   /**
@@ -413,14 +444,9 @@ class WikiJs {
    * or a readable reason there isn't one. Without a code, a two-step account
    * throws a `needsCode` error.
    */
-  async login({ baseUrl, username, password, strategy }, { code = '' } = {}) {
-    const { data } = await this.graphql(baseUrl, `mutation ($username: String!, $password: String!, $strategy: String!) {
-      authentication { login(username: $username, password: $password, strategy: $strategy) {
-        responseResult { succeeded errorCode slug message } jwt mustChangePwd mustProvideTFA mustSetupTFA continuationToken } } }`,
-    { username, password, strategy });
-    let result = WikiJs.check(data?.authentication?.login, (r) => (r.errorCode === CODES.authFailed
-      ? t('Wiki.js didn’t accept that username and password.')
-      : t('Wiki.js couldn’t sign you in ({message}).', { message: r.message })));
+  async login(account, { code = '' } = {}) {
+    const signIn = challenge => account.siteId ? v3.login(this, account, challenge) : this.loginV2(account, challenge);
+    let result = await signIn();
     if (result.mustSetupTFA) {
       throw new Error(t('This wiki wants you to set up two-step verification first. Sign in to the wiki in your browser to set it up, then sign in here again.'));
     }
@@ -430,14 +456,7 @@ class WikiJs {
       if (!securityCode) throw needsCode();
       if (!/^\d{6}$/.test(securityCode)) throw new Error(t('Enter the 6-digit code from your authenticator app.'));
       // The continuation token works once, right or wrong, so each code needs a fresh login.
-      const answer = await this.graphql(baseUrl, `mutation ($continuationToken: String!, $securityCode: String!) {
-        authentication { loginTFA(continuationToken: $continuationToken, securityCode: $securityCode) {
-          responseResult { succeeded errorCode slug message } jwt mustChangePwd } } }`,
-      { continuationToken: String(result.continuationToken || ''), securityCode });
-      result = WikiJs.check(answer.data?.authentication?.loginTFA, (r) => (/TFAFailed/i.test(r.slug)
-        ? t('Wiki.js didn’t accept that code. Codes change every 30 seconds; enter the one your app shows now.')
-        : /TFAInvalid/i.test(r.slug) ? t('The sign-in took too long. Enter a new code.')
-          : t('Wiki.js couldn’t sign you in ({message}).', { message: r.message })));
+      result = await signIn({ continuationToken: String(result.continuationToken || ''), securityCode });
     }
     if (result.mustChangePwd) {
       throw new Error(t('Wiki.js wants a new password for this account. Sign in to the wiki in your browser to change it, then try again, or use an API key.'));
@@ -486,7 +505,7 @@ class WikiJs {
    */
   async sessionWorks(login) {
     const token = login.twoStep && login === this.credentials ? this.session?.token : '';
-    return Boolean(token) && this.profile(login.baseUrl, token).then(() => true, () => false);
+    return Boolean(token) && this.profile(login, token).then(() => true, () => false);
   }
 
   /**
@@ -519,7 +538,8 @@ class WikiJs {
   async call(query, variables = {}, options = {}) {
     const login = this.requireSite();
     const run = async (fresh) => {
-      const { data, renewed } = await this.graphql(login.baseUrl, query, variables, { ...options, token: await this.token(login, { fresh }) });
+      const { data, renewed } = await this.graphql(login.baseUrl, query, variables, { ...options, v3: Boolean(login.siteId), token: await this.token(login, { fresh }) });
+      this.requireSite(login);
       // Wiki.js renews an expired token by itself and sends the new one back.
       if (renewed && login.method === 'password' && login === this.credentials) {
         this.session = { token: renewed, expires: (decodeToken(renewed)?.exp || 0) * 1000 };
@@ -537,7 +557,12 @@ class WikiJs {
   }
 
   /** Who a token signs in as. Wiki.js treats a token it can't read as a visitor, who has no profile. */
-  async profile(baseUrl, token) {
+  async profile({ baseUrl, siteId }, token) {
+    if (siteId) {
+      const { data } = await this.graphql(baseUrl, '{ userPermissions }', {}, { token, v3: true });
+      if (!Array.isArray(data?.userPermissions)) throw new Error(t('Wiki.js didn’t accept the sign-in.'));
+      return { email: decodeToken(token)?.email };
+    }
     const { data } = await this.graphql(baseUrl, '{ users { profile { id name email } } }', {}, { token });
     const profile = data?.users?.profile;
     if (!profile) throw new Error(t('Wiki.js didn’t accept the sign-in.'));
@@ -559,16 +584,17 @@ class WikiJs {
       const key = apiKey.trim();
       if (!key) throw new Error(t('Paste your Wiki.js API key.'));
       if (!decodeToken(key)?.api) throw new Error(t('That isn’t a Wiki.js API key. Create one under Administration → API Access and paste all of it.'));
-      login = { baseUrl, method, apiKey: key };
-      // The answer is the first administrator's profile, whoever made the key, so only its existence counts.
-      await this.profile(baseUrl, key).catch((err) => { throw err.code === CODES.authRequired ? new Error(t('Wiki.js didn’t accept the API key.')) : err; });
+      const { siteId } = await this.probe(baseUrl);
+      login = { baseUrl, method, apiKey: key, siteId };
+      // On Wiki.js 2 the answer is the first administrator's profile, whoever made the key, so only its existence counts.
+      await this.profile(login, key).catch((err) => { throw err.code === CODES.authRequired ? new Error(t('Wiki.js didn’t accept the API key.')) : err; });
     } else if (method === 'password') {
       if (!username.trim() || !password) throw new Error(t('Enter your username and password.'));
-      const strategies = await this.strategies(baseUrl);
+      const { strategies, siteId } = await this.probe(baseUrl);
       if (!strategies.length) throw new Error(t('This wiki only offers single sign-on, so StepForge can’t sign in with a username and password. Use an API key instead.'));
       const chosen = strategies.find((s) => s.key === strategy) || (strategies.length === 1 || !strategy ? strategies[0] : null);
       if (!chosen) throw new Error(t('Choose how to sign in.'));
-      login = { baseUrl, method, username: username.trim(), password, strategy: chosen.key, strategyName: chosen.name };
+      login = { baseUrl, siteId, method, username: username.trim(), password, strategy: chosen.key, strategyName: chosen.name };
       let session;
       try {
         session = await this.login(login, { code });
@@ -576,13 +602,14 @@ class WikiJs {
         if (err.needsCode) return { needsCode: true };
         throw err;
       }
-      const profile = await this.profile(baseUrl, session.token);
+      const profile = await this.profile(login, session.token);
       login.user = { name: String(profile.name || profile.email || login.username), email: String(profile.email || '') };
       if (session.twoStep) login.twoStep = true;
       this.session = { token: session.token, expires: session.expires };
     } else {
       throw new Error(t('Choose how to sign in.'));
     }
+    if (method === 'apikey') this.session = null;
     this.credentials = login;
     this.save();
     return this.status();
@@ -597,14 +624,19 @@ class WikiJs {
   // isPublished: they were always published.
   publishedSites() { return readJsonIfExists(this.pagesFile, {}); }
 
+  get siteKey() {
+    const { baseUrl, siteId } = this.requireSite();
+    return siteId ? `${baseUrl}#${siteId}` : baseUrl;
+  }
+
   publishedFor(guideId) {
-    return this.credentials ? this.publishedSites()[this.credentials.baseUrl]?.pages?.[guideId] || null : null;
+    return this.credentials ? this.publishedSites()[this.siteKey]?.pages?.[guideId] || null : null;
   }
 
   rememberPage(guideId, page) {
     const all = this.publishedSites();
-    const site = all[this.credentials.baseUrl] || {};
-    all[this.credentials.baseUrl] = { ...site, lastFolder: folderOf(page.path), pages: { ...(site.pages || {}), [guideId]: page } };
+    const site = all[this.siteKey] || {};
+    all[this.siteKey] = { ...site, lastFolder: folderOf(page.path), pages: { ...(site.pages || {}), [guideId]: page } };
     writeJsonSync(this.pagesFile, all);
   }
 
@@ -617,7 +649,7 @@ class WikiJs {
   defaultsFor(guideId, title, prefs = {}) {
     this.requireSite();
     const known = this.publishedFor(guideId);
-    const site = this.publishedSites()[this.credentials.baseUrl] || {};
+    const site = this.publishedSites()[this.siteKey] || {};
     const folder = typeof site.lastFolder === 'string' ? site.lastFolder : 'guides';
     const settings = normalizeWikiJsDefaults(prefs);
     const options = known
@@ -642,6 +674,7 @@ class WikiJs {
    * permission; people who can only write pages get it from the page list.
    */
   async findPage(pagePath, locale) {
+    if (this.requireSite().siteId) return v3.findPage(this, pagePath, locale);
     try {
       const data = await this.call(`query ($path: String!, $locale: String!) { pages { singleByPath(path: $path, locale: $locale) { ${PAGE_FIELDS} } } }`,
         { path: pagePath, locale });
@@ -677,7 +710,6 @@ class WikiJs {
   }
 
   async uploadAsset(folderId, fileName, data) {
-    if (data.length > MAX_ASSET_BYTES) throw new Error(t('The screenshot {fileName} is too large to upload.', { fileName }));
     const send = async (fresh) => {
       const login = this.requireSite();
       const { body, contentType } = uploadBody(folderId, fileName, data);
@@ -758,7 +790,7 @@ class WikiJs {
 
   async publishPage({ guideId, path: rawPath, locale: rawLocale = 'en', title, description = '', page, replace = false, onProgress = () => {},
     published = true, startDate = '', endDate = '', tags = [] }) {
-    this.requireSite();
+    const account = this.requireSite();
     const pagePath = normalizePagePath(rawPath);
     const locale = normalizeLocale(rawLocale);
     const options = normalizePublishOptions({ published, startDate, endDate, tags });
@@ -766,10 +798,14 @@ class WikiJs {
     if (!pageTitle) throw new Error(t('Enter a title for the page.'));
     // A password sign-in whose token is missing or about to run out signs
     // in again now. Not on every publish: Wiki.js allows five sign-ins a minute.
-    await this.token(this.credentials);
-    // A two-step session Wiki.js ended works like a visitor's, who can often
-    // still read pages: find that out (or renew it) before anything changes.
-    if (this.credentials.twoStep) await this.call('{ users { profile { id } } }');
+    await this.token(account);
+    this.requireSite(account);
+    // Check for a session that expired and now has visitor access only.
+    const useV3 = Boolean(account.siteId);
+    if (useV3) {
+      const user = await this.call('{ userPermissions }');
+      if (!Array.isArray(user?.userPermissions)) throw new Error(t('Wiki.js didn’t accept the sign-in.'));
+    } else if (this.credentials.twoStep) await this.call('{ users { profile { id } } }');
     const existing = await this.findPage(pagePath, locale);
     const known = this.publishedFor(guideId);
     const ours = Boolean(existing && known && known.id === existing.id);
@@ -780,25 +816,43 @@ class WikiJs {
         return { edited: { path: pagePath, title: existing.title || pagePath, url: this.pageUrl(pagePath, locale), by: existing.authorName || '', when: existing.updatedAt } };
       }
     }
+    if (useV3) v3.validate(pagePath, options, existing);
+    const oversized = page.assets.find(asset => asset.data.length > MAX_ASSET_BYTES);
+    if (oversized) throw new Error(t('The screenshot {fileName} is too large to upload.', { fileName: oversized.name }));
+    let content = page.content;
     const total = page.assets.reduce((n, a) => n + a.data.length, 0);
     if (page.assets.length) {
       onProgress({ stage: 'upload', index: 0, count: page.assets.length, loaded: 0, total });
-      const folderId = await this.assetFolder(pagePath);
+      const folder = useV3 ? await v3.assetFolder(this, pagePath, locale) : await this.assetFolder(pagePath);
       let loaded = 0;
       for (const [index, asset] of page.assets.entries()) {
         onProgress({ stage: 'upload', index: index + 1, count: page.assets.length, loaded, total });
-        await this.uploadAsset(folderId, asset.name, asset.data);
+        if (useV3) {
+          const url = await v3.upload(this, folder, asset);
+          content = content.replaceAll(`(/${pagePath}/${asset.name}`, `(${url}`);
+        } else await this.uploadAsset(folder, asset.name, asset.data);
         loaded += asset.data.length;
       }
       onProgress({ stage: 'upload', index: page.assets.length, count: page.assets.length, loaded: total, total });
     }
     onProgress({ stage: 'page' });
+    this.requireSite(account);
+    // Vega has no revision condition on updatePage. Recheck after the
+    // potentially lengthy uploads, even for an approved replacement.
+    if (useV3 && existing && page.assets.length) {
+      const current = await this.findPage(pagePath, locale);
+      if (!current || current.id !== existing.id) return { conflict: { path: pagePath, title: current?.title || pagePath } };
+      if (!sameTime(current.updatedAt, existing.updatedAt)) {
+        return { edited: { path: pagePath, title: current.title || pagePath, url: this.pageUrl(pagePath, locale), by: current.authorName || '', when: current.updatedAt } };
+      }
+    }
     let saved;
     try {
-      saved = await this.savePage({ existing, path: pagePath, locale, title: pageTitle, description: String(description).slice(0, 255), content: page.content, options });
+      const args = { existing, path: pagePath, locale, title: pageTitle, description: String(description).slice(0, 255), content, options };
+      saved = useV3 ? await v3.savePage(this, args) : await this.savePage(args);
     } catch (err) {
       // Made by someone else while this guide was being published.
-      if (err.code === CODES.duplicate) return { conflict: { path: pagePath, title: pagePath } };
+      if (err.code === CODES.duplicate || err.detail === 'ERR_PAGE_DUPLICATE_PATH') return { conflict: { path: pagePath, title: pagePath } };
       throw err;
     }
     const updatedAt = saved?.updatedAt || (await this.findPage(pagePath, locale))?.updatedAt || '';
