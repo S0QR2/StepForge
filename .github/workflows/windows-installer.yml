@@ -1,0 +1,39 @@
+name: Build Windows Installer
+
+on:
+  push:
+    branches: [feature/wikijs-3-export]
+    paths: [.github/workflows/windows-installer.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: node scripts/stamp-version.js 1.8.9.1
+      - run: npm run package:windows
+      - name: Verify the installer and record its SHA-256
+        shell: pwsh
+        run: |
+          $file = Get-Item -LiteralPath 'releases/StepForge.v1.8.9.1.exe' -ErrorAction Stop
+          if ($file.Length -lt 1MB) { throw 'Unexpected installer size' }
+          $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+          "SHA-256 of $($file.Name) is $hash" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: releases/StepForge.v1.8.9.1.exe
+          if-no-files-found: error
+          compression-level: 0
