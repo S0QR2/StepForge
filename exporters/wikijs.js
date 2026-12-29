@@ -7,13 +7,14 @@ const { htmlToText } = require('../core/util');
 /**
  * Wiki.js markdown exporter. Same step/body structure as the generic
  * Markdown exporter (brand logo and banner included), but written for
- * Wiki.js 2: its own callout syntax,
+ * Wiki.js 2 and 3: its own callout syntax,
  * no raw-HTML decoration or repeated page title, Wiki.js's built-in page TOC instead of an inline
  * one, image links that can point at a wiki asset folder, and optional
  * page metadata for Git-synced wikis.
  */
 
 const WIKIJS_TEMPLATE = {
+  wikiJs3: false,
   toc: false,
   includeImages: true,
   assetFolder: '',
@@ -22,6 +23,7 @@ const WIKIJS_TEMPLATE = {
 };
 
 const OPTION_INFO = {
+  wikiJs3: { label: 'Use Wiki.js 3 Markdown', hint: 'Use heading IDs for step links so they work with raw HTML disabled.' },
   toc: { label: 'Add a contents list', hint: 'Wiki.js already shows a table of contents beside the page.' },
   includeImages: { label: 'Include screenshots' },
   assetFolder: {
@@ -65,6 +67,7 @@ function exportWikiJs(ast, outDir, template = {}) {
   const result = renderMarkdownGuide(ast, outDir, tpl, {
     defaults: WIKIJS_TEMPLATE,
     alertStyle: 'wikijs',
+    headingIds: tpl.wikiJs3,
     fileExt: '.md',
     accentBar: false,
     // Wiki.js shows the page title above the content already.

@@ -206,7 +206,11 @@ function writeMarkdownPage(file, { site = 'standard' } = {}) {
     // ![alt](src =800x), the size Wiki.js and Azure DevOps read.
     .replace(/!\[([^\]]*)\]\(([^)\s]+) =(\d+)x\)/g, (m, alt, src, width) => `<img src="${escapeHtml(src)}" alt="${escapeHtml(alt)}" width="${width}">`)));
   // Wiki.js and Obsidian keep single line breaks by default; GitHub, MkDocs and Docusaurus join the lines.
-  const body = calloutsAfter((site === 'wikijs' || site === 'obsidian' ? mdBreaks : md).render(text));
+  let body = calloutsAfter((site === 'wikijs' || site === 'obsidian' ? mdBreaks : md).render(text));
+  if (site === 'wikijs') {
+    // Wiki.js 3 reads heading IDs with markdown-it-attrs.
+    body = body.replace(/<h([23])>(.*?) \{#(step-\d+(?:-\d+)*)\}<\/h\1>/g, '<h$1 id="$3">$2</h$1>');
+  }
   const page = path.join(path.dirname(file), 'preview.html');
   writePage(page, `<!doctype html>
 <html><head><meta charset="utf-8">

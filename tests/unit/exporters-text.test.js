@@ -672,3 +672,28 @@ test('Wiki.js export: the page description has its placeholders filled in, for p
   const { description } = exportWikiJs(ast, path.join(root, 'out'));
   assert.equal(description, 'Open a document to check the integration. StepForge Cloud');
 });
+
+test('Wiki.js 3 export and preview resolve nested step links without raw HTML anchors', (t) => {
+  const root = makeTmpDir('expwiki3');
+  t.after(() => rmrf(root));
+  const { store, guide, s1, s2 } = buildFixtureGuide(path.join(root, 'data'));
+  const step = store.getStep(guide.guideId, s2.stepId);
+  step.descriptionHtml = `<p><a href="step:${s1.stepId}">Start over</a></p>`;
+  store.saveStep(guide.guideId, step);
+  const ast = buildRenderAst(store, guide.guideId);
+  for (const toc of [false, true]) {
+    const out = path.join(root, String(toc));
+    const { file } = exportWikiJs(ast, out, { wikiJs3: true, toc });
+    const md = fs.readFileSync(file, 'utf8');
+    assert.match(md, /\[Start over\]\(#step-1\)/);
+    assert.doesNotMatch(md, /<a id=/);
+    if (toc) assert.match(md, /^### .* \{#step-1-1\}$/m);
+    require('../../core/export-preview').previewView(file, { site: 'wikijs' });
+    const html = fs.readFileSync(path.join(out, 'preview.html'), 'utf8');
+    assert.doesNotMatch(html, /\{#step-/);
+    for (const [, id] of md.matchAll(/\]\(#(step-[\d-]+)\)/g)) {
+      assert.ok(md.includes(` {#${id}}`));
+      assert.ok(html.includes(`id="${id}"`));
+    }
+  }
+});
